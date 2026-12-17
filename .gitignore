@@ -1,0 +1,14 @@
+# 环境变量文件
+.env
+.env.*
+!.env.example
+.DS_Store
+.claude/
+
+# Python 常见忽略项（顺便加上，避免上传缓存和虚拟环境）
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.idea/
+*.sqlite3
