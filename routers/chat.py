@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..agent.agent import JournalAgent
 from ..agent.llm import LLMClient
-from ..agent.memory import MemoryManager
+from ..agent.memory import MemoryManager, VectorStore
 from ..agent.tools import build_default_tool_registry
 from ..database import (
     ChatMessageTable,
@@ -40,15 +40,32 @@ from ..models.chat import (
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/xuri/chat", tags=["AI Chat 智能助手"])
 
-# 按 (user_id, session_id) 隔离并缓存混合记忆（短期滑窗 + 长期向量库）
+# 长期向量库按 user_id 跨会话共享；短期滑窗与工作记忆按 (user_id, session_id) 隔离
+_USER_LONG_TERMS: Dict[str, VectorStore] = {}
 _USER_MEMORIES: Dict[Tuple[str, str], MemoryManager] = {}
 _SHARED_LLM = LLMClient()
 
 
+def _get_user_long_term(user_id: str) -> VectorStore:
+    if user_id not in _USER_LONG_TERMS:
+        _USER_LONG_TERMS[user_id] = VectorStore(
+            embed_fn=_SHARED_LLM.embed,
+            embed_many_fn=_SHARED_LLM.embed_many,
+        )
+    return _USER_LONG_TERMS[user_id]
+
+
 def _get_session_memory(user_id: str, session_id: str) -> MemoryManager:
+    shared_long_term = _get_user_long_term(user_id)
     key = (user_id, session_id)
     if key not in _USER_MEMORIES:
-        _USER_MEMORIES[key] = MemoryManager(embed_fn=_SHARED_LLM.embed, short_term_limit=12)
+        _USER_MEMORIES[key] = MemoryManager(
+            embed_fn=_SHARED_LLM.embed,
+            short_term_limit=12,
+            long_term=shared_long_term,
+            user_id=user_id,
+            session_id=session_id,
+        )
     return _USER_MEMORIES[key]
 
 
@@ -180,6 +197,7 @@ async def chat_with_agent(payload: ChatRequest) -> ChatResponse:
 
     await run_in_threadpool(_ensure_session_row, session_id, user_id)
     memory = _get_session_memory(user_id, session_id)
+    await run_in_threadpool(memory.ensure_user_loaded, user_id)
 
     # 短期记忆预热：优先从 MySQL chat_messages 恢复最近 12 条，否则回退到前端 history
     if not memory.short_term.get_recent():

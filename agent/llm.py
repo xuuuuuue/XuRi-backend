@@ -26,10 +26,16 @@ class LLMClient:
         base_url: Optional[str] = None,
         model: Optional[str] = None,
         embed_model: Optional[str] = None,
-        timeout: float = 45.0,
+        timeout: Optional[float] = None,
     ) -> None:
         self.provider = (provider or os.getenv("LLM_PROVIDER", "api")).strip().lower()
-        self.timeout = timeout
+        if timeout is not None:
+            self.timeout = float(timeout)
+        else:
+            try:
+                self.timeout = float(os.getenv("LLM_TIMEOUT", "45.0").strip() or "45.0")
+            except ValueError:
+                self.timeout = 45.0
 
         # 统一接入 API 配置（兼容常见 LLM_* / OPENAI_* / GEMINI_* 环境变量）
         self.api_key = (
@@ -57,6 +63,8 @@ class LLMClient:
             or os.getenv("GEMINI_EMBED_MODEL", "").strip()
             or "text-embedding-3-small"
         )
+        self._embed_api_disabled = False
+        self._embed_cache: Dict[str, List[float]] = {}
 
     def chat_json(self, system_prompt: str, user_prompt: str, temperature: float = 0.2) -> Dict[str, Any]:
         """
@@ -152,16 +160,36 @@ class LLMClient:
         return text
 
     def embed(self, text: str) -> List[float]:
-        """
-        将文本转换为语义向量。
-        优先调用接入的 Embedding API；若第三方接口未提供向量模型或调用失败，
-        自动回退至本地多粒度 N-gram 哈希向量，保证 RAG 检索可用。
-        """
-        cleaned = text.strip()
-        if not cleaned:
-            return [0.0] * 128
+        """将单条文本转换为语义向量（复用批量接口与内存缓存）。"""
+        return self.embed_many([text])[0]
 
-        if self._has_valid_key() and self.provider != "gemini":
+    def embed_many(self, texts: List[str]) -> List[List[float]]:
+        """
+        批量将多条文本转换为语义向量：
+        1. 命中内存缓存直接返回；
+        2. 优先用单次 /embeddings 请求批量向量化，若中转站不支持或超时则立即熔断并降级到本地哈希向量，
+           避免逐条阻塞导致工具调用超时。
+        """
+        if not texts:
+            return []
+
+        results: List[Optional[List[float]]] = [None] * len(texts)
+        uncached_indices: List[int] = []
+        uncached_texts: List[str] = []
+
+        for idx, raw in enumerate(texts):
+            cleaned = (raw or "").strip()
+            if not cleaned:
+                results[idx] = [0.0] * 128
+                continue
+            cached = self._embed_cache.get(cleaned)
+            if cached is not None:
+                results[idx] = cached
+            else:
+                uncached_indices.append(idx)
+                uncached_texts.append(cleaned)
+
+        if uncached_texts and self._has_valid_key() and self.provider != "gemini" and not self._embed_api_disabled:
             try:
                 embed_base = self.base_url[:-17] if self.base_url.endswith("/chat/completions") else self.base_url
                 url = f"{embed_base}/embeddings"
@@ -169,17 +197,37 @@ class LLMClient:
                     "Authorization": f"Bearer {self.api_key}",
                     "Content-Type": "application/json",
                 }
-                payload = {"model": self.embed_model, "input": cleaned}
-                with httpx.Client(timeout=15.0) as client:
+                payload_input: Any = uncached_texts[0] if len(uncached_texts) == 1 else uncached_texts
+                payload = {"model": self.embed_model, "input": payload_input}
+                with httpx.Client(timeout=5.0) as client:
                     resp = client.post(url, headers=headers, json=payload)
                     if resp.status_code == 200:
                         data = resp.json().get("data") or []
-                        if data and isinstance(data[0].get("embedding"), list):
-                            return list(data[0]["embedding"])
+                        if len(data) == len(uncached_texts):
+                            data_sorted = sorted(data, key=lambda item: int(item.get("index", 0)))
+                            for pos, item in enumerate(data_sorted):
+                                emb = item.get("embedding")
+                                if isinstance(emb, list) and emb:
+                                    vec = list(emb)
+                                    target_idx = uncached_indices[pos]
+                                    results[target_idx] = vec
+                                    if len(self._embed_cache) < 512:
+                                        self._embed_cache[uncached_texts[pos]] = vec
+                    elif resp.status_code in (400, 401, 403, 404, 405, 501):
+                        # 中转站不支持 /embeddings 时及时降级，避免每次检索重复等待
+                        self._embed_api_disabled = True
             except Exception:
-                pass
+                self._embed_api_disabled = True
 
-        return self._local_hash_embedding(cleaned, dim=128)
+        for idx, raw in enumerate(texts):
+            if results[idx] is None:
+                cleaned = (raw or "").strip()
+                vec = self._local_hash_embedding(cleaned, dim=128)
+                results[idx] = vec
+                if cleaned and len(self._embed_cache) < 512:
+                    self._embed_cache[cleaned] = vec
+
+        return [r if r is not None else [0.0] * 128 for r in results]
 
     @staticmethod
     def _local_hash_embedding(text: str, dim: int = 128) -> List[float]:
