@@ -6,7 +6,6 @@
 -- MySQL 8.x / utf8mb4
 -- 执行方式：mysql -u root -p < schema.sql
 -- =========================================================
-
 CREATE DATABASE IF NOT EXISTS `XuRi_db`
   DEFAULT CHARACTER SET utf8mb4
   DEFAULT COLLATE utf8mb4_unicode_ci;
@@ -19,11 +18,9 @@ USE `XuRi_db`;
 CREATE TABLE IF NOT EXISTS `todos` (
   `id` VARCHAR(64) NOT NULL,
   `user_id` VARCHAR(64) NOT NULL,
-
   `title` VARCHAR(255) NOT NULL DEFAULT '',
   `status` VARCHAR(32) NOT NULL DEFAULT 'pending',
   `completed` TINYINT(1) NOT NULL DEFAULT 0,
-
   `time_range` VARCHAR(64) NULL DEFAULT '全天规划',
   `date_label` VARCHAR(64) NULL,
   `todo_date` DATE NULL,
@@ -34,17 +31,13 @@ CREATE TABLE IF NOT EXISTS `todos` (
   `priority` VARCHAR(16) NULL DEFAULT 'mid',
   `notes` TEXT NULL,
   `location` VARCHAR(255) NULL,
-
   `custom_category_id` VARCHAR(64) NULL,
   `custom_category_label` VARCHAR(128) NULL,
   `custom_category_color_hex` BIGINT NULL,
-
   `is_featured` TINYINT(1) NOT NULL DEFAULT 0,
   `show_on_home` TINYINT(1) NOT NULL DEFAULT 0,
-
   `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `updated_at` DATETIME(6) NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-
   PRIMARY KEY (`id`),
   KEY `idx_todos_user_created` (`user_id`, `created_at`),
   KEY `idx_todos_user_status` (`user_id`, `status`)
@@ -120,3 +113,23 @@ CREATE TABLE IF NOT EXISTS `chat_messages` (
     ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+
+-- =========================================================
+-- 5. 用户跨会话长期记忆表 user_memories
+-- =========================================================
+CREATE TABLE IF NOT EXISTS `user_memories` (
+  `id` VARCHAR(64) NOT NULL,
+  `user_id` VARCHAR(128) NOT NULL,
+  `session_id` VARCHAR(64) NULL,
+  `memory_type` VARCHAR(32) NOT NULL DEFAULT 'fact',
+  `fact_key` VARCHAR(64) NULL,
+  `content` TEXT NOT NULL,
+  `source_role` VARCHAR(16) NOT NULL DEFAULT 'user',
+  `importance` INT NOT NULL DEFAULT 5,
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+
+  PRIMARY KEY (`id`),
+  KEY `idx_user_memories_user_updated` (`user_id`, `updated_at`),
+  KEY `idx_user_memories_user_type` (`user_id`, `memory_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

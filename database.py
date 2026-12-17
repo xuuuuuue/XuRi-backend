@@ -150,6 +150,29 @@ class ChatMessageTable(Base):
     )
 
 
+class UserMemoryTable(Base):
+    """用户跨会话长期记忆表 (user_memories) ORM 模型。"""
+
+    __tablename__ = "user_memories"
+
+    id = Column(String(64), primary_key=True, comment="记忆主键 ID")
+    user_id = Column(String(128), nullable=False, index=True, comment="所属用户 ID")
+    session_id = Column(String(64), nullable=True, index=True, comment="来源会话 ID")
+    memory_type = Column(String(32), nullable=False, default="fact", comment="记忆类型: fact|turn")
+    fact_key = Column(String(64), nullable=True, comment="结构化事实键，例如 name")
+    content = Column(Text, nullable=False, comment="记忆文本内容")
+    source_role = Column(String(16), nullable=False, default="user", comment="来源角色: user|assistant|system")
+    importance = Column(Integer, nullable=False, default=5, comment="重要度 1-10")
+    created_at = Column(DateTime, nullable=False, default=utc_now_naive, index=True, comment="创建时间(UTC)")
+    updated_at = Column(DateTime, nullable=False, default=utc_now_naive, onupdate=utc_now_naive, comment="更新时间(UTC)")
+
+    __table_args__ = (
+        Index("idx_user_memories_user_updated", "user_id", "updated_at"),
+        Index("idx_user_memories_user_type", "user_id", "memory_type"),
+        {"mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
+    )
+
+
 def _get_mysql_config() -> dict:
     """读取 MySQL 连接配置，所有敏感凭证均从环境变量读取。"""
     return {
